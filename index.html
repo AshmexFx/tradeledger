@@ -524,13 +524,25 @@ table.tight th{font-size:.68rem; letter-spacing:0}
 .cal-month-total .cmt-n{font-size:.75rem; color:var(--ink-3); margin-top:2px}
 
 /* ---------- page nav ---------- */
-.pagenav{grid-column:1; grid-row:2 / span 3; display:flex; flex-direction:column; gap:2px; border-right:1px solid var(--rule); border-bottom:0; margin:0; padding:18px 16px 0 0; position:sticky; top:0; align-self:start; min-height:calc(100vh - 112px)}
+.pagenav{grid-column:1; grid-row:2 / span 3; display:flex; flex-direction:column; gap:2px; border-right:1px solid var(--rule); border-bottom:0; margin:0; padding:18px 16px 18px 0; position:sticky; top:0; align-self:start; min-height:calc(100vh - 112px)}
 .navlink{
   background:none; border:0; border-bottom:2px solid transparent; color:var(--ink-3);
   font-size:.9rem; font-weight:500; padding:12px 14px; margin-right:0; text-align:left; cursor:pointer; border-right:2px solid transparent;
 }
 .navlink:hover{color:var(--ink)}
 .navlink.active{color:var(--ink); border-bottom-color:transparent; border-right-color:var(--gold); font-weight:600; background:color-mix(in srgb, var(--gold-soft) 38%, transparent)}
+.navlink-settings{
+  margin-top:auto;
+  display:inline-flex; align-items:center; gap:8px;
+  border-top:1px solid var(--rule); padding-top:14px; margin-right:0;
+}
+.navlink-settings .gear{
+  width:16px; height:16px; flex:0 0 auto; opacity:.85;
+}
+.navlink-settings.active .gear, .navlink-settings:hover .gear{opacity:1}
+@media (max-width:860px){
+  .navlink-settings{margin-top:0; border-top:0; padding-top:12px}
+}
 
 .page{grid-column:2; min-width:0}
 .page[hidden]{display:none}
@@ -672,6 +684,7 @@ table.tight th{font-size:.68rem; letter-spacing:0}
     <button class="navlink" data-page="calendar" type="button">Calendar</button>
     <button class="navlink" data-page="performance" type="button">Performance Metrics</button>
     <button class="navlink" data-page="insights" type="button">Insights</button>
+    <button class="navlink navlink-settings" data-page="settings" type="button" title="Settings"><svg class="gear" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg> Settings</button>
   </nav>
 
   <div class="no-print" id="globalAccountRow" style="grid-column:2; padding:18px 0 0; display:flex; align-items:center; gap:12px; flex-wrap:wrap">
@@ -1122,26 +1135,16 @@ table.tight th{font-size:.68rem; letter-spacing:0}
       </div>
 
       <div style="margin-top:20px">
-        <button class="btn" id="clearBtn" type="button">Remove all added trades</button>
-        <div class="hint" style="margin-top:8px">Only clears trades you've added in this browser.</div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
+          <button class="btn" id="clearLiveQuickBtn" type="button" style="border-color:var(--equity); color:var(--equity)">Remove Live trades</button>
+          <button class="btn" id="clearPropQuickBtn" type="button" style="border-color:var(--gold); color:var(--gold)">Remove Prop Firm trades</button>
+          <button class="btn" id="clearBtn" type="button">Remove all added trades</button>
+        </div>
+        <div class="hint" style="margin-top:8px">Clears only trades stored in this browser. Live and Prop Firm can be cleared separately.</div>
       </div>
 
       <div class="msg" id="msg"></div>
       <div class="added-list" id="addedList"></div>
-    </div>
-  </section>
-
-  <section class="no-print" id="clearTradeSection" style="padding-top:16px">
-    <button class="link-btn" id="toggleClearTradeBtn" type="button" style="font-size:.85rem">Clear trade log…</button>
-    <div id="clearTradePanel" hidden style="margin-top:12px">
-      <div class="entry" style="border-top-color:var(--loss)">
-        <p style="font-size:.85rem; color:var(--ink-3); margin:0 0 12px">Wipe every trade currently in the log so you can start from zero. This only affects this browser.</p>
-        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
-          <button class="btn" id="clearAllBtn" type="button" style="border-color:var(--loss); color:var(--loss)">Clear entire trade log</button>
-          <button class="btn" id="cancelClearTradeBtn" type="button">Cancel</button>
-        </div>
-        <div class="msg" id="clearAllMsg"></div>
-      </div>
     </div>
   </section>
 
@@ -1155,6 +1158,28 @@ table.tight th{font-size:.68rem; letter-spacing:0}
   </section>
 
   </div><!-- /page-insights -->
+
+  <div class="page" id="page-settings" hidden>
+
+  <section>
+    <div class="section-head">
+      <h2>Settings</h2>
+      <p>Manage journal data stored in this browser. Clearing a log does not remove your account list or starting balances.</p>
+    </div>
+
+    <div class="entry" style="border-top-color:var(--loss); max-width:720px">
+      <h3 style="font-size:1rem; margin:0 0 6px">Clear trade log</h3>
+      <p style="font-size:.85rem; color:var(--ink-3); margin:0 0 16px">Clear <strong>Live Trading</strong> and <strong>Prop Firm Funded</strong> logs separately, or wipe everything. This only affects this browser.</p>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
+        <button class="btn" id="clearLiveBtn" type="button" style="border-color:var(--equity); color:var(--equity)">Clear Live Trading log</button>
+        <button class="btn" id="clearPropBtn" type="button" style="border-color:var(--gold); color:var(--gold)">Clear Prop Firm Funded log</button>
+        <button class="btn" id="clearAllBtn" type="button" style="border-color:var(--loss); color:var(--loss)">Clear entire trade log</button>
+      </div>
+      <div class="msg" id="clearAllMsg"></div>
+    </div>
+  </section>
+
+  </div><!-- /page-settings -->
 
   <div class="footer" id="footer"></div>
 </div>
@@ -3046,18 +3071,10 @@ document.getElementById("closeAddTradeBtn").addEventListener("click", ()=>{
   setAddTradeOpen(false);
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
-document.getElementById("toggleClearTradeBtn").addEventListener("click", ()=>{
-  const panel = document.getElementById("clearTradePanel");
-  if(panel) panel.hidden = !panel.hidden;
-});
-document.getElementById("cancelClearTradeBtn").addEventListener("click", ()=>{
-  const panel = document.getElementById("clearTradePanel");
-  if(panel) panel.hidden = true;
-});
 
 document.getElementById("printTradeLogBtn").addEventListener("click", ()=>{
   document.body.classList.add("print-trades-only");
-  const pages = ["dashboard","accounts","performance","calendar","trades","insights"];
+  const pages = ["dashboard","accounts","performance","calendar","trades","insights","settings"];
   pages.forEach(p=>{
     const el = document.getElementById("page-"+p);
     if(el) el.hidden = (p !== "trades");
@@ -3548,10 +3565,34 @@ document.getElementById("addedList").addEventListener("click", (e) => {
   if(t) openTradeModal(t);
 });
 
+function countAddedByType(type){
+  return loadAdded().filter(t => (t.accountType || ACCOUNT_LIVE) === type).length;
+}
+function clearAddedByType(type){
+  const rest = loadAdded().filter(t => (t.accountType || ACCOUNT_LIVE) !== type);
+  return saveAdded(rest);
+}
+
 document.getElementById("clearBtn").addEventListener("click",()=>{
   if(!loadAdded().length){ flash("There are no trades to remove.",false); return; }
-  if(confirm("Remove every trade currently in the log?")){
-    saveAdded([]); render(); flash("Trade log cleared.",true);
+  if(confirm("Remove every trade currently in the log (Live and Prop Firm)?")){
+    saveAdded([]); render(); flash("Entire trade log cleared.",true);
+  }
+});
+document.getElementById("clearLiveQuickBtn").addEventListener("click",()=>{
+  const n = countAddedByType(ACCOUNT_LIVE);
+  if(!n){ flash("There are no Live Trading trades to remove.",false); return; }
+  if(confirm("Remove all "+n+" Live Trading trade"+(n===1?"":"s")+"? Prop Firm trades stay untouched.")){
+    if(clearAddedByType(ACCOUNT_LIVE)){ render(); flash("Live Trading log cleared.",true); }
+    else flash("Could not clear Live trades in this browser.",false);
+  }
+});
+document.getElementById("clearPropQuickBtn").addEventListener("click",()=>{
+  const n = countAddedByType(ACCOUNT_PROP);
+  if(!n){ flash("There are no Prop Firm Funded trades to remove.",false); return; }
+  if(confirm("Remove all "+n+" Prop Firm Funded trade"+(n===1?"":"s")+"? Live trades stay untouched.")){
+    if(clearAddedByType(ACCOUNT_PROP)){ render(); flash("Prop Firm Funded log cleared.",true); }
+    else flash("Could not clear Prop Firm trades in this browser.",false);
   }
 });
 
@@ -3562,12 +3603,37 @@ function clearAllFlash(text, ok){
   clearTimeout(clearAllFlash._t);
   clearAllFlash._t=setTimeout(()=>{m.className="msg";},5000);
 }
+document.getElementById("clearLiveBtn").addEventListener("click",()=>{
+  const n = countAddedByType(ACCOUNT_LIVE);
+  if(!n){ clearAllFlash("There are no Live Trading trades to clear.",false); return; }
+  if(confirm("Clear all "+n+" Live Trading trade"+(n===1?"":"s")+"? Prop Firm Funded trades will not be removed.")){
+    if(clearAddedByType(ACCOUNT_LIVE)){
+      render();
+      clearAllFlash("Live Trading log cleared. Prop Firm trades are unchanged.",true);
+    } else {
+      clearAllFlash("Could not clear Live trades in this browser.",false);
+    }
+  }
+});
+document.getElementById("clearPropBtn").addEventListener("click",()=>{
+  const n = countAddedByType(ACCOUNT_PROP);
+  if(!n){ clearAllFlash("There are no Prop Firm Funded trades to clear.",false); return; }
+  if(confirm("Clear all "+n+" Prop Firm Funded trade"+(n===1?"":"s")+"? Live Trading trades will not be removed.")){
+    if(clearAddedByType(ACCOUNT_PROP)){
+      render();
+      clearAllFlash("Prop Firm Funded log cleared. Live trades are unchanged.",true);
+    } else {
+      clearAllFlash("Could not clear Prop Firm trades in this browser.",false);
+    }
+  }
+});
 document.getElementById("clearAllBtn").addEventListener("click",()=>{
-  if(!S.n){ clearAllFlash("The trade log is already empty.",false); return; }
-  if(confirm("This clears every trade currently in the log so the journal starts from zero. Continue?")){
+  const n = loadAdded().length;
+  if(!n){ clearAllFlash("The trade log is already empty.",false); return; }
+  if(confirm("This clears every trade currently in the log (Live and Prop Firm) so the journal starts from zero. Continue?")){
     saveAdded([]);
     render();
-    clearAllFlash("Trade log cleared. Add your first trade above to start fresh.",true);
+    clearAllFlash("Entire trade log cleared. Add your first trade above to start fresh.",true);
   }
 });
 
@@ -4018,7 +4084,7 @@ document.getElementById("propAccountChipList").addEventListener("click", (e)=>{
 /* ---- page navigation ---- */
 (function(){
   const links=[...document.querySelectorAll(".navlink")];
-  const pages=["dashboard","accounts","performance","calendar","trades","insights"];
+  const pages=["dashboard","accounts","performance","calendar","trades","insights","settings"];
   function show(name){
     if(!pages.includes(name)) name="dashboard";
     pages.forEach(p=>{
@@ -4027,7 +4093,7 @@ document.getElementById("propAccountChipList").addEventListener("click", (e)=>{
     // Accounts page has its own Live / Prop tabs — hide the global filter there
     const globalAccountRow = document.getElementById("globalAccountRow");
     if(globalAccountRow){
-      globalAccountRow.style.display = (name === "accounts") ? "none" : "flex";
+      globalAccountRow.style.display = (name === "accounts" || name === "settings") ? "none" : "flex";
     }
     links.forEach(b=>b.classList.toggle("active", b.dataset.page===name));
     window.scrollTo(0,0);
