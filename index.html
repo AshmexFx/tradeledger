@@ -1058,13 +1058,13 @@ table.tight th{font-size:.68rem; letter-spacing:0}
           <select id="fAccountName"></select>
         </div>
         <div id="fAccountNameMultiWrap" style="grid-column:1 / -1; min-width:0">
-          <label>Accounts <span style="font-weight:400; color:var(--ink-3)">(select one or more — copy trades across accounts)</span></label>
+          <label>Accounts <span style="font-weight:400; color:var(--ink-3)">(select one or more)</span></label>
           <div class="acct-multi" id="fAccountNameMulti"></div>
           <div class="acct-multi-actions">
             <button class="btn" type="button" id="acctSelectAllBtn">Select all</button>
             <button class="btn" type="button" id="acctSelectNoneBtn">Clear</button>
           </div>
-          <div class="acct-multi-hint" id="fAccountNameMultiHint">Tick every account this trade was taken on. One journal entry is created per selected account.</div>
+          <div class="acct-multi-hint" id="fAccountNameMultiHint">Tick every account this trade was taken on. Legs stay linked as one card; the screenshot is stored once (not copied per account).</div>
         </div>
         <div><label for="fSymbol">Symbol</label>
           <select id="fSymbol"></select>
@@ -1711,14 +1711,34 @@ function loadAdded(){
       return out;
     });
     if(changed){
-      try{ localStorage.setItem(KEY, JSON.stringify(mapped)); }catch(e){}
+      try{ localStorage.setItem(KEY, JSON.stringify(stripShotsForStorage(mapped))); }catch(e){}
     }
     return mapped;
   }catch(e){ return []; }
 }
+/** Never persist large data-URL screenshots in localStorage when we have a screenshotId. */
+function stripShotsForStorage(arr){
+  return (arr || []).map(t => {
+    if(!t || typeof t !== "object") return t;
+    if(t.screenshotId && t.screenshot){
+      const { screenshot, _shotUrl, ...rest } = t;
+      return rest;
+    }
+    if(t._shotUrl){
+      const { _shotUrl, ...rest } = t;
+      return rest;
+    }
+    return t;
+  });
+}
 function saveAdded(arr){
-  try{ localStorage.setItem(KEY, JSON.stringify(arr)); return true; }
-  catch(e){ return false; }
+  try{
+    localStorage.setItem(KEY, JSON.stringify(stripShotsForStorage(arr)));
+    return true;
+  }catch(e){
+    console.warn("saveAdded failed", e);
+    return false;
+  }
 }
 function isValidTrade(t){
   return t && typeof t.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.date)
@@ -1888,7 +1908,122 @@ const holdBucket = mins => {
 };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
-/* ---- screenshot storage: keep ORIGINAL file bytes (no canvas) so zoom matches laptop HD ---- */
+/* ---- screenshot storage: IndexedDB (large quota) + optional legacy data-URL in memory ---- */
+const IDB_NAME = "tradeLedger.shots.v1";
+const IDB_STORE = "screenshots";
+const SHOT_MEM = new Map(); // screenshotId -> data URL (session cache)
+
+function openShotDb(){
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if(!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+  });
+}
+function newScreenshotId(){
+  return "shot_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 9);
+}
+async function idbPutShot(id, dataUrl){
+  const db = await openShotDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
+    tx.objectStore(IDB_STORE).put(dataUrl, id);
+  });
+}
+async function idbGetShot(id){
+  if(!id) return null;
+  if(SHOT_MEM.has(id)) return SHOT_MEM.get(id);
+  const db = await openShotDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readonly");
+    const req = tx.objectStore(IDB_STORE).get(id);
+    req.onsuccess = () => {
+      const v = req.result || null;
+      if(v) SHOT_MEM.set(id, v);
+      resolve(v);
+    };
+    req.onerror = () => reject(req.error || new Error("IndexedDB read failed"));
+  });
+}
+async function idbDeleteShot(id){
+  if(!id) return;
+  SHOT_MEM.delete(id);
+  try{
+    const db = await openShotDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.objectStore(IDB_STORE).delete(id);
+    });
+  }catch(e){ console.warn("idbDeleteShot", e); }
+}
+/** Move any legacy data-URL screenshots out of localStorage into IndexedDB (once). */
+async function migrateScreenshotsToIdb(){
+  const added = loadAdded();
+  let changed = false;
+  for(const t of added){
+    if(t.screenshot && typeof t.screenshot === "string" && t.screenshot.indexOf("data:") === 0){
+      const id = t.screenshotId || newScreenshotId();
+      try{
+        await idbPutShot(id, t.screenshot);
+        t.screenshotId = id;
+        SHOT_MEM.set(id, t.screenshot);
+        delete t.screenshot;
+        changed = true;
+      }catch(e){
+        console.warn("screenshot migrate failed", e);
+      }
+    }
+  }
+  if(changed){
+    if(!saveAdded(added)){
+      console.warn("Could not rewrite trades after screenshot migration");
+    }
+  }
+  return changed;
+}
+async function hydrateTradeShots(trades){
+  if(!trades || !trades.length) return;
+  await Promise.all(trades.map(async t => {
+    if(t._shotUrl) return;
+    if(t.screenshot && typeof t.screenshot === "string"){
+      t._shotUrl = t.screenshot;
+      return;
+    }
+    if(t.screenshotId){
+      try{
+        const url = await idbGetShot(t.screenshotId);
+        if(url) t._shotUrl = url;
+      }catch(e){}
+    }
+  }));
+}
+function tradeShotSrc(t){
+  if(!t) return null;
+  return t._shotUrl || t.screenshot || null;
+}
+/** Save a data URL once; return screenshotId shared by all account legs. */
+async function storeScreenshotDataUrl(dataUrl){
+  if(!dataUrl) return null;
+  const id = newScreenshotId();
+  await idbPutShot(id, dataUrl);
+  SHOT_MEM.set(id, dataUrl);
+  return id;
+}
+/** Delete IDB image only if no remaining trade still references it. */
+async function maybeDeleteOrphanShot(screenshotId, remainingTrades){
+  if(!screenshotId) return;
+  const still = (remainingTrades || []).some(t => t.screenshotId === screenshotId);
+  if(!still) await idbDeleteShot(screenshotId);
+}
+
 function readFileAsDataURL(file){
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -2107,7 +2242,7 @@ function startBalanceForView(view){
   return START_BALANCE; // live
 }
 
-function render(){
+async function render(){
   // Starting balances are the sum of accounts the user added
   START_BALANCE = sumAccountStarts(loadLiveAccounts());
   PROP_START_BALANCE = sumAccountStarts(loadPropAccounts());
@@ -2122,6 +2257,11 @@ function render(){
   START_BALANCE = viewStart; // derive, computeStats and charts all use this
   const viewRaw = filterRawByAccount(allRaw, globalAccountView);
   TRADES = derive(viewRaw);
+  // Resolve IndexedDB screenshots into memory for cards / modal (not written back to localStorage)
+  try{
+    await hydrateTradeShots(FULL_TRADES);
+    await hydrateTradeShots(TRADES);
+  }catch(e){ console.warn("hydrateTradeShots", e); }
   S = computeStats(TRADES);
   S.profitFactor = (S.n && S.grossLoss !== 0) ? S.grossProfit / Math.abs(S.grossLoss) : 0;
   S.payoff = (S.n && S.avgLoss !== 0) ? Math.abs(S.avgWin / S.avgLoss) : 0;
@@ -2493,7 +2633,7 @@ function tradeGroupKey(t){
     t.exitTime || "",
     t.accountType || ACCOUNT_LIVE,
     // screenshot fingerprint helps separate unrelated same-day same-setup trades
-    (t.screenshot ? String(t.screenshot).slice(0, 48) : "")
+    (t.screenshotId || (t.screenshot ? String(t.screenshot).slice(0, 48) : ""))
   ].join("|");
 }
 /** Persist a shared groupId onto every leg so later lot/price edits cannot split the card. */
@@ -2570,9 +2710,10 @@ function renderLog(){
         const dirClass = t.direction === "Long" ? "long" : "short";
         const dirLabel = t.direction === "Long" ? "LONG" : "SHORT";
         const setup = t.setup || "No setup";
-        const shot = legs.find(x => x.screenshot) || t;
-        const img = shot.screenshot
-          ? '<img src="'+shot.screenshot+'" alt="">'
+        const shot = legs.find(x => tradeShotSrc(x)) || t;
+        const src = tradeShotSrc(shot);
+        const img = src
+          ? '<img src="'+src+'" alt="">'
           : '<div class="no-chart">No chart</div>';
         const net = round2(sum(legs.map(x => x.pnl)));
         const acctChips = legs.map(x => {
@@ -2629,7 +2770,7 @@ function renderLog(){
     "</td><td class='l'>"+(t.holdMinutes!=null?formatDuration(t.holdMinutes):"<span class='dash'>\u2014</span>")+
     "</td><td class='num'>"+usd(t.balance)+"</td><td class='l'><span class='tag "+(t.pnl>=0?"w":"l")+"'>"+
     (t.pnl>0?"Win":t.pnl<0?"Loss":"Flat")+"</span></td><td class='l'>"+
-    (t.screenshot ? "<button class='thumb-btn' data-n='"+t.n+"' type='button' title='View screenshot'><img src='"+t.screenshot+"' alt=''></button>" : "<span class='dash'>\u2014</span>")+
+    (tradeShotSrc(t) ? "<button class='thumb-btn' data-n='"+t.n+"' type='button' title='View screenshot'><img src='"+tradeShotSrc(t)+"' alt=''></button>" : "<span class='dash'>\u2014</span>")+
     "</td></tr>"
   ).join("");
   const f1=document.getElementById("tfPnl"), f2=document.getElementById("tfBal");
@@ -2846,8 +2987,13 @@ function updateTradeById(id, patch){
   return false;
 }
 function deleteTradeById(id){
-  const rest = loadAdded().filter(t => t.id !== id);
+  const all = loadAdded();
+  const doomed = all.find(t => t.id === id);
+  const rest = all.filter(t => t.id !== id);
   if(saveAdded(rest)){
+    if(doomed && doomed.screenshotId){
+      maybeDeleteOrphanShot(doomed.screenshotId, rest);
+    }
     render();
     return true;
   }
@@ -2856,7 +3002,8 @@ function deleteTradeById(id){
 
 /* ---- edit mode for existing trades ---- */
 let editingTradeId = null;
-let editingScreenshot = null; // keep current chart unless replaced / cleared
+let editingScreenshot = null; // in-memory data URL for preview
+let editingScreenshotId = null; // IndexedDB key — shared across account legs
 
 function resetTradeFormMode(){
   editingTradeId = null;
@@ -2917,12 +3064,21 @@ function fillTradeForm(t){
   document.getElementById("fFee").value = t.fee != null ? t.fee : 0;
   const notesEl = document.getElementById("fNotes");
   if(notesEl) notesEl.value = t.notes || "";
-  // screenshot preview
+  // screenshot preview (IndexedDB id and/or in-memory url)
   clearScreenshotField();
-  editingScreenshot = t.screenshot || null;
+  editingScreenshotId = t.screenshotId || null;
+  editingScreenshot = tradeShotSrc(t) || null;
   if(editingScreenshot){
     screenshotPreviewImg.src = editingScreenshot;
     screenshotPreviewWrap.style.display = "flex";
+  } else if(t.screenshotId){
+    idbGetShot(t.screenshotId).then(url => {
+      if(url){
+        editingScreenshot = url;
+        screenshotPreviewImg.src = url;
+        screenshotPreviewWrap.style.display = "flex";
+      }
+    }).catch(()=>{});
   }
 }
 function beginEditTrade(t){
@@ -2963,7 +3119,8 @@ function clearScreenshotField(){
   if(pendingScreenshotUrl){ URL.revokeObjectURL(pendingScreenshotUrl); pendingScreenshotUrl = null; }
   screenshotPreviewWrap.style.display = "none";
   // If editing, removing the preview means drop the stored chart too on save
-  if(typeof editingScreenshot !== "undefined") editingScreenshot = null;
+  editingScreenshot = null;
+  editingScreenshotId = null;
 }
 screenshotInput.addEventListener("change", () => {
   const file = screenshotInput.files && screenshotInput.files[0];
@@ -3143,90 +3300,77 @@ document.getElementById("addBtn").addEventListener("click", async () => {
     return;
   }
 
-  // Screenshot: new file wins; otherwise keep existing when editing; else none
+  // Screenshot → IndexedDB once; trades only store screenshotId (shared across account legs)
   const file = screenshotInput.files && screenshotInput.files[0];
+  let shotId = null;
+  let shotDataUrl = null;
   if(file){
     btn.disabled = true; btn.textContent = "Saving screenshot\u2026";
     try{
-      t.screenshot = await compressImage(file);
+      shotDataUrl = await compressImage(file);
+      shotId = await storeScreenshotDataUrl(shotDataUrl);
     }catch(e){
-      flash("Could not read the screenshot; keeping the previous chart if any.", false);
-      if(isEdit && editingScreenshot) t.screenshot = editingScreenshot;
+      try{
+        shotDataUrl = await compressImageFallback(file);
+        shotId = await storeScreenshotDataUrl(shotDataUrl);
+        flash("Screenshot was compressed slightly to save space.", true);
+      }catch(e2){
+        flash("Could not store the screenshot. Trade will save without it.", false);
+        shotId = null; shotDataUrl = null;
+      }
     }
     btn.disabled = false; btn.textContent = isEdit ? "Save changes" : "Add trade";
   } else if(isEdit){
-    t.screenshot = editingScreenshot || null;
+    shotId = editingScreenshotId || null;
+    shotDataUrl = editingScreenshot || null;
   }
 
   if(isEdit){
     t.accountName = selectedNames[0];
-    // Keep the copy-trade group link so the card stays grouped after a sizing change
     const existing = loadAdded().find(x => x.id === editingTradeId);
     if(existing && existing.groupId) t.groupId = existing.groupId;
+    const prevShotId = existing && existing.screenshotId;
+    if(shotId){
+      t.screenshotId = shotId;
+      delete t.screenshot;
+    } else {
+      // Explicit remove (or never had one)
+      t.screenshotId = "";
+      t.screenshot = null;
+    }
     if(updateTradeById(editingTradeId, t)){
+      if(prevShotId && prevShotId !== shotId){
+        maybeDeleteOrphanShot(prevShotId, loadAdded());
+      }
       flash("Trade updated.", true);
       clearTradeFormFields();
       resetTradeFormMode();
       setAddTradeOpen(false);
-    } else if(file && t.screenshot){
-      // retry compressed
-      btn.disabled = true; btn.textContent = "Compressing screenshot…";
-      try{
-        t.screenshot = await compressImageFallback(file);
-        if(updateTradeById(editingTradeId, t)){
-          flash("Trade updated (screenshot slightly compressed).", true);
-          clearTradeFormFields();
-          resetTradeFormMode();
-          setAddTradeOpen(false);
-        } else {
-          flash("Could not save the updated trade in this browser.", false);
-        }
-      }catch(e){
-        flash("Could not save the updated trade.", false);
-      }
-      btn.disabled = false; btn.textContent = "Save changes";
     } else {
       flash("Could not save the updated trade in this browser.", false);
     }
     return;
   }
 
-  // One journal row per selected account (copy-trade across funded / live books)
-  // Shared groupId keeps them as one card in the Trade log
+  // One journal row per selected account. Shared groupId + shared screenshotId
+  // (image lives once in IndexedDB — not duplicated per account).
   const groupId = selectedNames.length > 1
     ? ("grp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7))
     : null;
   const batch = selectedNames.map(name => ({
     ...base,
     accountName: name,
-    screenshot: t.screenshot || null,
+    ...(shotId ? { screenshotId: shotId } : {}),
     ...(groupId ? { groupId } : {})
   }));
   if(addTrades(batch)){
     clearTradeFormFields();
     resetTradeFormMode();
     setAddTradeOpen(false);
-    if(batch.length > 1) flash(batch.length + " accounts logged as one grouped trade.", true);
-  } else if(t.screenshot && file){
-    btn.disabled = true; btn.textContent = "Compressing screenshot…";
-    try{
-      const shot = await compressImageFallback(file);
-      const batch2 = selectedNames.map(name => ({
-        ...base,
-        accountName: name,
-        screenshot: shot,
-        ...(groupId ? { groupId } : {})
-      }));
-      if(addTrades(batch2)){
-        clearTradeFormFields();
-        resetTradeFormMode();
-        setAddTradeOpen(false);
-        flash((batch2.length > 1 ? batch2.length + " accounts logged as one grouped trade" : "Trade saved") + ". Screenshot was slightly compressed because the original was very large.", true);
-      }
-    }catch(e){
-      flash("Screenshot was too large to store in this browser. Trade not saved.", false);
-    }
-    btn.disabled = false; btn.textContent = "Add trade";
+    if(batch.length > 1) flash(batch.length + " accounts logged as one grouped trade (screenshot stored once).", true);
+  } else {
+    flash("Could not save the trade in this browser.", false);
+    if(shotId) maybeDeleteOrphanShot(shotId, loadAdded());
   }
 });
 
@@ -3356,8 +3500,9 @@ function openTradeModal(t, groupLegs){
     (t.added ? ' <span class="tag add">added</span>' : "");
   pnl.textContent = (net>0?"+":"") + usd(net);
   pnl.className = "trade-modal-pnl num " + sgn(net);
-  media.innerHTML = t.screenshot
-    ? '<img src="'+t.screenshot+'" alt="Trade chart" data-zoom-src="'+t.screenshot+'" title="Click to zoom">'+
+  const modalShot = tradeShotSrc(t) || (legs.map(tradeShotSrc).find(Boolean)) || null;
+  media.innerHTML = modalShot
+    ? '<img src="'+modalShot+'" alt="Trade chart" data-zoom-src="'+modalShot+'" title="Click to zoom">'+
       '<span class="zoom-hint">Click image to zoom</span>'
     : '<div class="no-chart">No chart attached</div>';
   const rows = [
@@ -3778,7 +3923,7 @@ function renderAddedList(){
   box.innerHTML="<div style='font-size:.8rem;color:var(--ink-3);margin-bottom:8px'>Added in this browser ("+added.length+")</div>"+
     derivedAdded.map(t=>
       "<div class='added-row'><span style='display:flex;align-items:center;gap:9px'>"+
-      (t.screenshot ? "<button class='thumb-btn' data-n='"+t.n+"' type='button' title='View screenshot'><img src='"+t.screenshot+"' alt=''></button>" : "")+
+      (tradeShotSrc(t) ? "<button class='thumb-btn' data-n='"+t.n+"' type='button' title='View screenshot'><img src='"+tradeShotSrc(t)+"' alt=''></button>" : "")+
       t.date+" &middot; "+esc(t.symbol)+" "+t.direction+" &middot; "+t.lots.toFixed(2)+
       " lots &middot; <span class='num "+sgn(t.pnl)+"'>"+usd(t.pnl)+"</span></span>"+
       "<button class='link-btn' data-key='"+esc(t.date+"|"+t.entry+"|"+t.exit+"|"+t.lots)+"' type='button'>Remove</button></div>"
@@ -4106,8 +4251,15 @@ document.getElementById("propAccountChipList").addEventListener("click", (e)=>{
   show(location.hash ? location.hash.slice(1) : "dashboard");
 })();
 
-render();
-setTradeFormDateToToday();
+(async function boot(){
+  try{
+    await migrateScreenshotsToIdb();
+  }catch(e){
+    console.warn("Screenshot migration skipped", e);
+  }
+  await render();
+  setTradeFormDateToToday();
+})();
 </script>
 </body>
 </html>
